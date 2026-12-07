@@ -231,12 +231,17 @@ def select_source(df, source_key, source, stations):
 def assign_products(df, stations):
     """Level2 product of every row: "profiles" (single-depth probe/thermometer measurements), "lab_profiles"
     (single-depth lab samples at stations sampling >= LAB_PROFILE_MIN_DEPTHS depths per date), "samples" (Secchi and
-    the remaining lab samples, assigned to layers) or "level1_only" (e.g. probe readings averaged over a range).
+    the remaining lab samples, assigned to layers), "timeseries" (single-depth probe measurements at a station whose
+    probe readings all fall on one nominal depth: a (depth, time) grid would have a single depth) or "level1_only"
+    (e.g. probe readings averaged over a range).
     `lab_profiles: true/false` in notes/stations.json overrides the automatic choice."""
     product = np.full(len(df), "level1_only", dtype=object)
     single = (df["depth_top"] == df["depth_bottom"]).values
     probe = df["parameter"].isin(PROFILE_VARIABLES).values
     product[probe & single] = "profiles"
+    for station, g in df[probe & single].groupby("station_key"):
+        if single_depth_station(g, stations[station]):
+            product[df.index.get_indexer(g.index)] = "timeseries"
     product[(df["parameter"] == "Secchi").values] = "samples"
     lab = df["parameter"].isin(LAB_VARIABLES).values
     for (station, parameter), g in df[lab].groupby(["station_key", "parameter"]):
@@ -251,6 +256,17 @@ def assign_products(df, stations):
         else:
             product[idx] = "samples"
     return product
+
+
+def single_depth_station(df, station):
+    """True if a station's single-depth probe readings (after `exclude_depths`) fall on one nominal depth, using the
+    same grid as InsituProfiles (`profile_depths` override, else nominal_grid). Interpolated stations stay profiles."""
+    if station.get("profile_interpolation"):
+        return False
+    if station.get("profile_depths"):
+        return len(station["profile_depths"]) == 1
+    df = df[~np.isin(df["depth"].values, np.array(station.get("exclude_depths", []), dtype=float))]
+    return len(df) > 0 and len(nominal_grid(df["depth"].values, df["profile_key"].values)) == 1
 
 
 def parse_times(df, source_key):
@@ -761,6 +777,7 @@ class InsituProfiles(InsituStation):
     variables_list = PROFILE_VARIABLES
     interpolation_key = "profile_interpolation"
     exclude_key = "exclude_depths"
+    depths_key = "profile_depths"
     what = "Probe"
 
     def __init__(self, *args, **kwargs):
@@ -796,7 +813,7 @@ class InsituProfiles(InsituStation):
         """Nominal sampling depths of the station. `profile_depths` in notes/stations.json overrides; otherwise every
         depth that occurs is nominal unless it lies within SNAP_TOLERANCE of a depth sampled on more dates (such
         readings are snapped to that depth)."""
-        override = self.station.get("profile_depths" if self.product_key == "profiles" else "lab_profile_depths")
+        override = self.station.get(self.depths_key)
         if override:
             return np.array(sorted(override), dtype=float)
         return nominal_grid(df["depth"].values, df["profile_key"].values)
@@ -822,6 +839,7 @@ class InsituProfiles(InsituStation):
         for _, r in df[~ok].iterrows():
             corrections.add(self.key, r, "L1_only_off_grid", "Depth {} m is more than {} m from the nominal grid; kept in Level1 only".format(r["depth"], tolerance), "L2")
         df = df[ok]
+        self.gridded = df  # readings used in the grid, with their measured and grid depths
         for _, r in df[np.abs(df["depth"] - df["grid_depth"]) > 1e-9].iterrows():
             corrections.add(self.key, r, "depth_snapped", "Depth {} m snapped to nominal depth {} m in Level2 (old/new values are depths)".format(r["depth"], r["grid_depth"]),
                             "L2", old_value=r["depth"], new_value=r["grid_depth"])
@@ -893,6 +911,52 @@ class InsituProfiles(InsituStation):
         return files
 
 
+class InsituTimeseries(InsituProfiles):
+    """Level2 time series of single-depth probe measurements at stations with only one nominal depth (see
+    assign_products). Gridded exactly as InsituProfiles (snapping, exclusions, cell means), then stored with dimension
+    `time` only; the nominal depth is given in the `measurement_depth` attribute and in each variable's comment. Where
+    the measured depths differ from it (readings snapped within the tolerance), a `depth` (time) variable gives the
+    mean measured depth on each date. One file per station, as for InsituSamples."""
+    product_key = "timeseries"
+    product_name = "Level2 time series"
+
+    def __init__(self, *args, **kwargs):
+        super(InsituTimeseries, self).__init__(*args, **kwargs)
+        self.set_general_attributes(self.product_name, "Probe measurements at a single nominal depth (readings within +/-{} m "
+                                    "are snapped to it), one value per sampling date. Values with _qual > 0 are masked.".format(SNAP_TOLERANCE))
+
+    def read_data(self, df, corrections):
+        if not super(InsituTimeseries, self).read_data(df, corrections):
+            return False
+        if len(self.depths) != 1:
+            raise ValueError("{}: time series product needs one nominal depth, got {}".format(self.key, self.depths))
+        depth = float(self.depths[0])
+        self.general_attributes["measurement_depth"] = depth
+        self.general_attributes["comment"] = self.general_attributes["comment"].replace(
+            "at a single nominal depth", "at a single nominal depth ({:g} m)".format(depth), 1)
+        del self.data["depth"], self.variables["depth"], self.dimensions["depth"]
+        varies = (np.abs(self.gridded["depth"].values - depth) > 1e-9).any()
+        note = ("Nominal depth {:g} m; the mean measured depth on each date is in the depth variable.".format(depth) if varies
+                else "Measured at {:g} m depth.".format(depth))
+        for name, var in self.variables.items():
+            if var["dim"] == ("depth", "time"):
+                var["dim"] = ("time",)
+                self.data[name] = np.asarray(self.data[name])[0]
+                if not name.endswith("_qual"):
+                    var["comment"] = " ".join(x for x in [var["comment"], note] if x)
+        if varies:
+            # same profile_key order as date_times() used for self.data["time"]
+            measured = self.gridded.groupby("profile_key")["depth"].mean()
+            self.variables["depth"] = {"var_name": "depth", "dim": ("time",), "unit": "m", "standard_name": "depth", "positive": "down",
+                                       "long_name": "mean measured depth of the readings on this date",
+                                       "comment": "Readings within the snap tolerance of the nominal depth ({:g} m) are used.".format(depth)}
+            self.data["depth"] = measured.values.astype(np.float64)
+        return True
+
+    def export_periods(self, folder, title):
+        return [self.write_file(folder, title, np.ones(len(self.data["time"]), dtype=bool))]
+
+
 class InsituLabProfiles(InsituProfiles):
     """Level2 (depth, time) grid of lab samples taken at single depths (stations sampling several depths per date).
     Same snap / interpolate modes as InsituProfiles, configured with `lab_interpolation`, `lab_profile_depths` and
@@ -902,6 +966,7 @@ class InsituLabProfiles(InsituProfiles):
     variables_list = LAB_VARIABLES
     interpolation_key = "lab_interpolation"
     exclude_key = "lab_exclude_depths"
+    depths_key = "lab_profile_depths"
     what = "Lab sample"
 
 

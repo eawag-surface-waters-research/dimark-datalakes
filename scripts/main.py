@@ -2,7 +2,7 @@
 import os
 import shutil
 import argparse
-from insitu import InsituLevel1, InsituProfiles, InsituLabProfiles, InsituSamples, Corrections, load_config, read_level0, select_source, sha256, station_folder, check_events
+from insitu import InsituLevel1, InsituProfiles, InsituTimeseries, InsituLabProfiles, InsituSamples, Corrections, load_config, read_level0, select_source, sha256, station_folder, check_events
 from general.functions import logger
 
 
@@ -71,17 +71,22 @@ def main(logs=False, sources=None, stations=None):
             sensor = InsituProfiles(*args, log=log)
             if sensor.read_data(level1, corrections):
                 sensor.mask_data()
-                edited_files.extend(sensor.export_periods(station_folder(directories["Level2"], source, station), "L2_Profiles_{}".format(key)))
+                edited_files.extend(sensor.export_periods(os.path.join(station_folder(directories["Level2"], source, station), "profiles"), "L2_Profiles_{}".format(key)))
+
+            sensor = InsituTimeseries(*args, log=log)
+            if sensor.read_data(level1, corrections):
+                sensor.mask_data()
+                edited_files.extend(sensor.export_periods(os.path.join(station_folder(directories["Level2"], source, station), "timeseries"), "L2_Timeseries_{}".format(key)))
 
             sensor = InsituLabProfiles(*args, log=log)
             if sensor.read_data(level1, corrections):
                 sensor.mask_data()
-                edited_files.extend(sensor.export_periods(station_folder(directories["Level2"], source, station), "L2_LabProfiles_{}".format(key)))
+                edited_files.extend(sensor.export_periods(os.path.join(station_folder(directories["Level2"], source, station), "lab_profiles"), "L2_LabProfiles_{}".format(key)))
 
             sensor = InsituSamples(*args, log=log)
             if sensor.read_data(level1, corrections):
                 sensor.mask_data()
-                edited_files.extend(sensor.export_periods(station_folder(directories["Level2"], source, station), "L2_Samples_{}".format(key)))
+                edited_files.extend(sensor.export_periods(os.path.join(station_folder(directories["Level2"], source, station), "samples"), "L2_Samples_{}".format(key)))
 
         if stations is None:
             out = corrections.to_csv(os.path.join(notes, "corrections", "{}.csv".format(source_key)))

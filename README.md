@@ -13,7 +13,7 @@ Each file credits its provider: "<provider>; compiled within the DiMark project;
 
 ## Sources and stations
 
-Data are stored by country, lake and station (`data/<Level>/<country>/<lake>/<station>/`, e.g. `data/Level2/austria/attersee/deepest_point/`); file names use the station key `<lake>_<station>`; full metadata (names as in the source, coordinates, site codes) is in
+Data are stored by country, lake and station (`data/<Level>/<country>/<lake>/<station>/`, e.g. `data/Level2/austria/attersee/deepest_point/profiles/`); file names use the station key `<lake>_<station>`; full metadata (names as in the source, coordinates, site codes) is in
 `notes/stations.json`, source settings in `notes/sources.json`.
 
 | Source | Provider | Period | Stations |
@@ -61,11 +61,12 @@ unresolvable sample layers) instead of guessing.
 `time`, `time_source`, `depth_top`, `depth_bottom`, `depth`, `value`, `value_qual`, `variable` and `method_type`
 (integer codes with `flag_values` / `flag_meanings`), `method` and `source_comment` (text as in the source), `l0_row`.
 
-**Level 2** `data/Level2/<country>/<lake>/<station>/L2_<product>_<lake>_<station>_<YYYY>0101_000000.nc`, flagged values masked:
+**Level 2** `data/Level2/<country>/<lake>/<station>/<product>/L2_<Product>_<lake>_<station>_<YYYY>0101_000000.nc`, one folder per product (`profiles`, `timeseries`, `lab_profiles`, `samples`) so that all files in a folder have the same variables and dimensions (as Datalakes requires), flagged values masked:
 
 | Product | Dimensions | Content |
 |---|---|---|
 | `Profiles` | depth, time | probe / thermometer measurements at single depths (`Temp`, `Chla_probe`, `Turbidity`) |
+| `Timeseries` | time | the same probe measurements at stations where they all fall on one nominal depth (e.g. Bled east basin, 0.5 m), which would otherwise be a profile grid with a single depth; the nominal depth is in the `measurement_depth` attribute; where readings were snapped to it from other depths (Garda FEM), a `depth` variable gives the mean measured depth on each date |
 | `LabProfiles` | depth, time | lab samples at discrete depths, where ≥ 3 depths are sampled per date (`Chla_lab`, nutrients) |
 | `Samples` | time | `Secchi` and the other lab samples; samples mixed over a depth range are split into layers `<var>` (upper), `<var>_column`, `<var>_mid`, `<var>_deep`, each with `_depth_top` / `_depth_bottom` |
 
@@ -74,7 +75,7 @@ unresolvable sample layers) instead of guessing.
   fixed grid within each profile's measured range (`profile_interpolation` in `notes/stations.json`).
 - **Files:** a new file starts at a year boundary only where the sampled depths change (optimal split, see
   `split_periods` in `scripts/insitu.py`), and each file contains only the depths sampled in it, so depth axes differ
-  between files. `Samples` is one file per station.
+  between files. `Timeseries` and `Samples` are one file per station.
 - **Time:** seconds since 1970-01-01 00:00:00 UTC. Source times are taken as UTC (ranges as their midpoint); readings
   without a time get the mean time of the same date, or 12:00 UTC (`time_source`). In Level2 each date is one
   profile at the mean time of its readings (every time is kept at the hourly Caldaro level meter).

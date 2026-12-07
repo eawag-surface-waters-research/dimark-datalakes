@@ -15,6 +15,7 @@ Layouts
   LabProfiles:             one row per variable: profiles (value against depth, one line per date; at most 12 dates
                            spread over the file) and a depth-time heatmap. Flagged values are already masked in Level2.
 - Level2 Samples:          one panel per variable, time series of each sample layer (upper, column, mid, deep).
+- Level2 Timeseries:       one panel per variable, time series at the station's single measurement depth.
 """
 import os
 import glob
@@ -141,6 +142,28 @@ def plot_profiles(ds, file):
     return fig
 
 
+def plot_timeseries(ds, file):
+    variables = [v for v in PROFILE_VARIABLES if v in ds]
+    t = times(ds)
+    depth = ds.attrs.get("measurement_depth")
+    fig, axes = plt.subplots(len(variables), 1, figsize=(12, 1.9 * len(variables) + 0.8), sharex=True, squeeze=False)
+    for ax, var in zip(axes[:, 0], variables):
+        v = ds[var].values
+        ok = np.isfinite(v)
+        if ok.any():
+            ax.plot(t[ok], v[ok], "-o", color=LAYER_COLORS[""], lw=1.5, ms=4)
+        else:
+            ax.text(0.5, 0.5, "no valid {} data in this file".format(var), transform=ax.transAxes, ha="center", color=MUTED)
+        ax.set_ylabel(label(ds, var))
+        where = "" if depth is None else " at {}{:g} m".format("nominal " if "depth" in ds else "", depth)
+        ax.set_title("{}{}  ({} values)".format(var, where, int(ok.sum())), loc="left", color=TEXT)
+    set_date_axis(axes[-1, 0])
+    axes[-1, 0].set_xlim(t.min() - pd.Timedelta(days=7), t.max() + pd.Timedelta(days=7))
+    fig.suptitle(title(ds, file), x=0.01, ha="left", color=TEXT)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.75 / fig.get_figheight()))
+    return fig
+
+
 def plot_samples(ds, file):
     variables = [v for v in SAMPLE_VARIABLES if v in ds]
     t = times(ds)
@@ -185,6 +208,8 @@ def plot_file(file, data_root, output):
         fig = plot_level1(ds, file)
     elif name.startswith("L2_Profiles_") or name.startswith("L2_LabProfiles_"):
         fig = plot_profiles(ds, file)
+    elif name.startswith("L2_Timeseries_"):
+        fig = plot_timeseries(ds, file)
     elif name.startswith("L2_Samples_"):
         fig = plot_samples(ds, file)
     else:
